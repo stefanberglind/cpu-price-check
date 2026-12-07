@@ -35,6 +35,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -64,37 +65,63 @@ def find_chrome() -> str | None:
     return None
 
 
-def fetch_idealo_html(url: str, timeout: int = 28) -> str:
+def _has_tiles(dom: str) -> bool:
+    return any(marker in dom for marker in (
+        'data-testid="result-item"', "sr-resultItemTile",
+        "sr-resultList__item_"))
+
+
+def fetch_idealo_html(url: str, timeout: int = 28, attempts: int = 3,
+                      delay: int = 8) -> str:
     """Render the page with headless Chrome and return the DOM.
 
     idealo serves a bot wall to plain HTTP clients; a real Chrome with
-    automation-control disabled gets the normal page.
+    automation-control disabled gets the normal page. The block is also
+    intermittent (sometimes a CAPTCHA/empty page is returned), so retry a
+    few times with a fresh throwaway profile before giving up.
     """
     chrome = find_chrome()
     if not chrome:
         sys.exit("error: no Chrome/Chromium found. Install google-chrome or "
                  "use --html FILE with a page you saved manually.")
-    profile = tempfile.mkdtemp(prefix="cpuchk_")
-    cmd = [
-        chrome, "--headless=new", "--no-sandbox", "--disable-gpu",
-        "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled",
-        "--user-agent=" + UA, "--window-size=1366,900",
-        "--user-data-dir=" + profile, "--virtual-time-budget=20000",
-        "--dump-dom", url,
-    ]
+    last_dom = ""
+    for attempt in range(1, attempts + 1):
+        profile = tempfile.mkdtemp(prefix="cpuchk_")
+        cmd = [
+            chrome, "--headless=new", "--no-sandbox", "--disable-gpu",
+            "--disable-dev-shm-usage",
+            "--disable-blink-features=AutomationControlled",
+            "--user-agent=" + UA, "--window-size=1366,900",
+            "--user-data-dir=" + profile, "--virtual-time-budget=20000",
+            "--dump-dom", url,
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True,
+                                  timeout=timeout)
+            dom = proc.stdout or ""
+        except subprocess.TimeoutExpired:
+            dom = ""
+            print(f"cpuchk: attempt {attempt}/{attempts}: Chrome timed out "
+                  f"after {timeout}s fetching idealo.", file=sys.stderr)
+        finally:
+            shutil.rmtree(profile, ignore_errors=True)
+        if _has_tiles(dom):
+            return dom
+        last_dom = dom
+        print(f"cpuchk: attempt {attempt}/{attempts}: idealo page did not "
+              f"contain product tiles (blocked or layout changed).",
+              file=sys.stderr)
+        if attempt < attempts:
+            time.sleep(delay)
+    debug = os.path.join(HERE, "debug_idealo.html")
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        sys.exit(f"error: Chrome timed out after {timeout}s fetching idealo.")
-    finally:
-        shutil.rmtree(profile, ignore_errors=True)
-    dom = proc.stdout
-    if not any(marker in dom for marker in (
-            'data-testid="result-item"', "sr-resultItemTile",
-            "sr-resultList__item_")):
-        sys.exit("error: idealo page did not contain product tiles "
-                 "(blocked or layout changed). Try again or use --html.")
-    return dom
+        with open(debug, "w", encoding="utf-8") as fh:
+            fh.write(last_dom)
+    except OSError:
+        debug = "(could not write debug DOM)"
+    sys.exit("error: idealo page did not contain product tiles after "
+             f"{attempts} attempts (blocked or layout changed). "
+             f"Saved last DOM to {debug}. Try again or use --html.")
 
 
 # ---------------------------------------------------------------------------

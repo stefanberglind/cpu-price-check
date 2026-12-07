@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly AM4 CPU price email (Sun & Wed 18:00)
+
+[Timer]
+OnCalendar=Sun,Wed 18:00
+Persistent=true
+RandomizedDelaySec=15m
+Unit=cpu-price-check.service
+
+[Install]
+WantedBy=timers.target

@@ -18,6 +18,7 @@ same chip are merged, keeping the cheapest.
 | `refresh_passmark.js` | regenerates `passmark_db.json` (only needed occasionally) |
 | `price_history.json` | created on first run; per-day price snapshots |
 | `cron.log` | optional, if you use the cron example below |
+| `systemd/cpu-price-check.{service,timer}` | systemd **user** units (recommended scheduler) |
 
 ## Requirements
 
@@ -83,7 +84,34 @@ Test without sending:
 ./mail_report.py --dry-run
 ```
 
-Crontab (Monday and Wednesday at 18:00 local time):
+### Scheduling (systemd user timer, recommended)
+
+`systemd/` contains a user service + timer that runs the report **Sunday and
+Wednesday at 18:00**:
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp systemd/cpu-price-check.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now cpu-price-check.timer
+```
+
+```sh
+systemctl --user list-timers cpu-price-check.timer   # next run
+journalctl --user -u cpu-price-check.service         # last run
+tail -f cron.log                                     # send log
+```
+
+The service includes an `ExecStartPre` that waits for `smtp.gmail.com` to
+resolve before running. This matters because the timer is `Persistent=true`:
+after a boot or resume it fires the missed job immediately, often before DNS
+is up. `mail_report.py` also retries the SMTP send (with a DNS wait between
+attempts), so a transient resolver hiccup no longer drops the mail.
+
+The user systemd instance has no `network-online.target`, which is why the
+unit gates on actual name resolution instead.
+
+### Scheduling (cron alternative)
 
 ```cron
 0 18 * * 1,3 cd /home/stefan/cpu-price-check && /usr/bin/python3 mail_report.py >> /home/stefan/cpu-price-check/cron.log 2>&1
@@ -97,7 +125,9 @@ Check `cron.log` if no mail arrives.
   Chrome is launched with `--disable-blink-features=AutomationControlled`, a
   real UA and a throwaway profile, then `--dump-dom` captures the rendered
   first page (~36 listings; the remaining ~120 need a JS "show all" button,
-  which we intentionally skip).
+  which we intentionally skip). idealo occasionally serves a CAPTCHA/empty
+  page instead of the listings, so the fetch is retried a few times; if it
+  still fails, the last DOM is saved to `debug_idealo.html` for inspection.
 - **Benchmarks are offline** (`passmark_db.json`), so weekly runs are fast and
   never hammer PassMark. PassMark's *name-based* URL does fuzzy redirects
   (e.g. `5600` → `5600XT`), which is why the DB is built from PassMark's

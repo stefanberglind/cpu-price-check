@@ -13,9 +13,11 @@ from __future__ import annotations
 import json
 import os
 import smtplib
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime
 from email.message import EmailMessage
 from html import escape
@@ -133,26 +135,58 @@ def build_message(conf: dict, text: str, html: str | None) -> EmailMessage:
     return msg
 
 
-def send(conf: dict, msg: EmailMessage) -> None:
+def _wait_for_dns(host: str, timeout: int) -> bool:
+    """Block until `host` resolves, or `timeout` seconds elapse."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            socket.getaddrinfo(host, None)
+            return True
+        except OSError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(2)
+
+
+def send(conf: dict, msg: EmailMessage, attempts: int = 3,
+         dns_timeout: int = 60) -> None:
     host = conf["host"]
     port = int(conf.get("port", 587))
     timeout = int(conf.get("timeout", 30))
-    if conf.get("ssl"):
-        smtp = smtplib.SMTP_SSL(host, port, timeout=timeout)
-    else:
-        smtp = smtplib.SMTP(host, port, timeout=timeout)
-        smtp.ehlo()
-        if conf.get("starttls", True):
-            smtp.starttls()
-            smtp.ehlo()
-    try:
-        smtp.login(conf["username"], conf["password"])
-        smtp.send_message(msg)
-    finally:
-        try:
-            smtp.quit()
-        except Exception:
-            pass
+    last_exc: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        # A missing DNS entry ("Temporary failure in name resolution") is the
+        # common failure right after boot/resume; give the resolver time.
+        if not _wait_for_dns(host, dns_timeout):
+            last_exc = OSError(f"could not resolve {host}")
+            print(f"mail_report: attempt {attempt}/{attempts}: "
+                  f"cannot resolve {host}", file=sys.stderr)
+        else:
+            try:
+                if conf.get("ssl"):
+                    smtp = smtplib.SMTP_SSL(host, port, timeout=timeout)
+                else:
+                    smtp = smtplib.SMTP(host, port, timeout=timeout)
+                    smtp.ehlo()
+                    if conf.get("starttls", True):
+                        smtp.starttls()
+                        smtp.ehlo()
+                try:
+                    smtp.login(conf["username"], conf["password"])
+                    smtp.send_message(msg)
+                    return
+                finally:
+                    try:
+                        smtp.quit()
+                    except Exception:
+                        pass
+            except Exception as exc:  # noqa: BLE001 - retry any transient error
+                last_exc = exc
+                print(f"mail_report: attempt {attempt}/{attempts} failed: {exc}",
+                      file=sys.stderr)
+        if attempt < attempts:
+            time.sleep(10)
+    raise last_exc if last_exc else RuntimeError("send failed")
 
 
 def run_checker() -> tuple[str, dict | None, int]:
@@ -160,7 +194,7 @@ def run_checker() -> tuple[str, dict | None, int]:
     os.close(fd)
     try:
         proc = subprocess.run([sys.executable, CHECKER, "--json", path],
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True, timeout=180)
         text = proc.stdout
         if proc.returncode != 0:
             text = (text + "\n\n[checker stderr]\n" + proc.stderr).strip()
@@ -211,7 +245,9 @@ def main() -> int:
         print(text)
         return fail(f"sending failed: {exc}")
     print(f"mail_report: sent to {msg['To']}")
-    return code
+    # A checker-side failure (e.g. idealo changed layout) still yields a useful
+    # mail; only a failed *send* should mark the unit as failed.
+    return 0
 
 
 if __name__ == "__main__":

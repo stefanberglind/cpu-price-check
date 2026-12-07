@@ -3,6 +3,7 @@ price_history.json
 passmark_raw.json
 cron.log
 prices-*.csv
+debug_idealo.html
 
 # python
 __pycache__/

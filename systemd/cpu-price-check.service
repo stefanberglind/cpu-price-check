@@ -1,0 +1,15 @@
+[Unit]
+Description=AM4 CPU price check and email
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/stefan/cpu-price-check
+# Wait for DNS to come up before running. The user systemd instance has no
+# network-online.target, so gate on actual name resolution instead. This
+# matters because Persistent=true fires the job immediately on boot/resume,
+# often before systemd-resolved/NetworkManager is ready.
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 90); do getent hosts smtp.gmail.com >/dev/null 2>&1 && exit 0; sleep 2; done; echo "no DNS after 180s"; exit 1'
+ExecStart=/usr/bin/python3 /home/stefan/cpu-price-check/mail_report.py
+TimeoutStartSec=400
+StandardOutput=append:/home/stefan/cpu-price-check/cron.log
+StandardError=append:/home/stefan/cpu-price-check/cron.log
