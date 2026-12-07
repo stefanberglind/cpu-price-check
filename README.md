@@ -125,9 +125,11 @@ Check `cron.log` if no mail arrives.
   Chrome is launched with `--disable-blink-features=AutomationControlled`, a
   real UA and a throwaway profile, then `--dump-dom` captures the rendered
   first page (~36 listings; the remaining ~120 need a JS "show all" button,
-  which we intentionally skip). idealo occasionally serves a CAPTCHA/empty
-  page instead of the listings, so the fetch is retried a few times; if it
-  still fails, the last DOM is saved to `debug_idealo.html` for inspection.
+  which we intentionally skip). An empty result is usually a transient
+  network/DNS problem (Chrome fetches nothing), not an actual block, so the
+  fetch is retried a few times; if it still fails, the last DOM is saved to
+  `debug_idealo.html` and the error says whether it looked like a network
+  failure or a real layout change.
 - **Benchmarks are offline** (`passmark_db.json`), so weekly runs are fast and
   never hammer PassMark. PassMark's *name-based* URL does fuzzy redirects
   (e.g. `5600` → `5600XT`), which is why the DB is built from PassMark's

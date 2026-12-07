@@ -71,14 +71,29 @@ def _has_tiles(dom: str) -> bool:
         "sr-resultList__item_"))
 
 
+NET_ERROR_MARKERS = (
+    "ERR_NAME_NOT_RESOLVED", "ERR_INTERNET_DISCONNECTED", "ERR_CONNECTION",
+    "ERR_ADDRESS_UNREACHABLE", "ERR_TIMED_OUT", "chrome-error://", "neterror",
+    "This site can’t be reached", "This site can't be reached",
+)
+
+
+def _looks_offline(dom: str) -> bool:
+    """True if Chrome got nothing because the network/DNS was unavailable,
+    as opposed to having loaded a real page without the expected tiles."""
+    if not dom.strip():
+        return True
+    return any(marker in dom for marker in NET_ERROR_MARKERS)
+
+
 def fetch_idealo_html(url: str, timeout: int = 28, attempts: int = 3,
                       delay: int = 8) -> str:
     """Render the page with headless Chrome and return the DOM.
 
     idealo serves a bot wall to plain HTTP clients; a real Chrome with
-    automation-control disabled gets the normal page. The block is also
-    intermittent (sometimes a CAPTCHA/empty page is returned), so retry a
-    few times with a fresh throwaway profile before giving up.
+    automation-control disabled gets the normal page. Failures are retried a
+    few times with a fresh throwaway profile, since an empty result is usually
+    a transient network/DNS problem rather than an actual block.
     """
     chrome = find_chrome()
     if not chrome:
@@ -99,8 +114,10 @@ def fetch_idealo_html(url: str, timeout: int = 28, attempts: int = 3,
             proc = subprocess.run(cmd, capture_output=True, text=True,
                                   timeout=timeout)
             dom = proc.stdout or ""
+            rc = proc.returncode
         except subprocess.TimeoutExpired:
             dom = ""
+            rc = 1
             print(f"cpuchk: attempt {attempt}/{attempts}: Chrome timed out "
                   f"after {timeout}s fetching idealo.", file=sys.stderr)
         finally:
@@ -108,8 +125,16 @@ def fetch_idealo_html(url: str, timeout: int = 28, attempts: int = 3,
         if _has_tiles(dom):
             return dom
         last_dom = dom
-        print(f"cpuchk: attempt {attempt}/{attempts}: idealo page did not "
-              f"contain product tiles (blocked or layout changed).",
+        if not dom.strip() and rc != 0:
+            reason = ("Chrome produced no output (it may have failed to "
+                      "launch/render in this environment)")
+        elif _looks_offline(dom):
+            reason = ("Chrome returned an empty/network-error page (the "
+                      "network or DNS was unavailable)")
+        else:
+            reason = ("page loaded but did not contain product tiles "
+                      "(blocked or layout changed)")
+        print(f"cpuchk: attempt {attempt}/{attempts}: {reason}.",
               file=sys.stderr)
         if attempt < attempts:
             time.sleep(delay)
@@ -119,9 +144,8 @@ def fetch_idealo_html(url: str, timeout: int = 28, attempts: int = 3,
             fh.write(last_dom)
     except OSError:
         debug = "(could not write debug DOM)"
-    sys.exit("error: idealo page did not contain product tiles after "
-             f"{attempts} attempts (blocked or layout changed). "
-             f"Saved last DOM to {debug}. Try again or use --html.")
+    sys.exit(f"error: could not fetch idealo after {attempts} attempts: "
+             f"{reason}. Saved last DOM to {debug}. Try again or use --html.")
 
 
 # ---------------------------------------------------------------------------
